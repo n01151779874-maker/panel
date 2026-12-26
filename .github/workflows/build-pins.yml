@@ -1,0 +1,42 @@
+name: build-pins
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1
+    steps:
+      - name: Build
+        shell: bash
+        run: |
+          set -eo pipefail
+          . "$IDF_PATH/export.sh"
+          git clone --depth 1 --branch v2.6.0 https://github.com/78/xiaozhi-esp32
+          cd xiaozhi-esp32
+          H=main/boards/bread-compact-wifi/config.h
+          pin() {
+            grep -qE "#define +$1 +GPIO_NUM_" "$H" || { echo "missing $1"; exit 1; }
+            sed -i -E "s/(#define +$1 +)GPIO_NUM_[0-9]+/\1GPIO_NUM_$2/" "$H"
+          }
+          pin AUDIO_I2S_MIC_GPIO_WS 6
+          pin AUDIO_I2S_MIC_GPIO_SCK 5
+          pin AUDIO_I2S_MIC_GPIO_DIN 4
+          pin AUDIO_I2S_SPK_GPIO_DOUT 12
+          pin AUDIO_I2S_SPK_GPIO_BCLK 13
+          pin AUDIO_I2S_SPK_GPIO_LRCK 11
+          grep GPIO_NUM "$H"
+          python scripts/build.py bread-compact-wifi --name bread-compact-wifi \
+            --language ar-SA --wake-word wn9_hiesp 2>&1 | tee ../build.log
+          cd build
+          python -m esptool --chip esp32s3 merge-bin -o ../../pins-full.bin @flash_args
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pins-firmware
+          path: |
+            pins-full.bin
+            build.log
