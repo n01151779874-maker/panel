@@ -48,10 +48,10 @@ inline bool WaitIdle(int gen) {
     return false;
 }
 
-using HttpPtr = decltype(Board::GetInstance().GetNetwork()->CreateHttp(4));
+using StreamHttp = decltype(Board::GetInstance().GetNetwork()->CreateHttp(4));
 
 // يفتح الرابط ويتبع التحويلات
-inline bool OpenUrl(HttpPtr& http, std::string url, size_t from = 0, int* status = nullptr) {
+inline bool StreamOpen(StreamHttp& http, std::string url, size_t from = 0, int* status = nullptr) {
     for (int hop = 0; hop < 4; hop++) {
         http = Board::GetInstance().GetNetwork()->CreateHttp(4);
         http->SetTimeout(15000);
@@ -70,7 +70,7 @@ inline bool OpenUrl(HttpPtr& http, std::string url, size_t from = 0, int* status
 }
 
 // مخزن مؤقت: مهمة بتنزل من النت ومهمة بتشغل
-struct Net {
+struct StreamJob {
     std::string url;
     bool live = false;
     int gen = 0;
@@ -78,10 +78,10 @@ struct Net {
     std::atomic<bool> quit{false}, eof{false}, done{false};
 };
 
-inline void NetTask(void* arg) {
-    Net* net = static_cast<Net*>(arg);
+inline void StreamTask(void* arg) {
+    StreamJob* net = static_cast<StreamJob*>(arg);
     {
-        HttpPtr http;
+        StreamHttp http;
         std::vector<char> chunk(2048);
         bool open = false;
         int fails = 0;
@@ -89,7 +89,7 @@ inline void NetTask(void* arg) {
         while (!net->quit && net->gen == play_gen) {
             if (!open) {
                 int code = -1;
-                open = OpenUrl(http, net->url, net->live ? 0 : got, &code);
+                open = StreamOpen(http, net->url, net->live ? 0 : got, &code);
                 if (!open) {
                     // الملف خلص (السيرفر رفض التكملة) أو فشلنا كتير
                     if ((!net->live && (code == 416 || code == 200)) || ++fails > (net->live ? 60 : 10)) break;
@@ -120,14 +120,14 @@ inline void NetTask(void* arg) {
 
 inline void PlayOne(const std::string& src, int gen) {
     FILE* file = nullptr;
-    Net net;
+    StreamJob net;
     if (src.rfind("http", 0) == 0) {
         net.url = src;
         net.gen = gen;
         net.live = src.find("radiojar.com") != std::string::npos || src.find("webradio") != std::string::npos;
         net.buf = xStreamBufferCreateWithCaps(128 * 1024, 1, MALLOC_CAP_SPIRAM);
         if (!net.buf) return;
-        if (xTaskCreate(NetTask, "panel_net", 8192, &net, 4, nullptr) != pdPASS) {
+        if (xTaskCreate(StreamTask, "panel_stream", 8192, &net, 4, nullptr) != pdPASS) {
             vStreamBufferDeleteWithCaps(net.buf);
             return;
         }
