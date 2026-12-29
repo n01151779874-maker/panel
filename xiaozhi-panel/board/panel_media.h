@@ -1,0 +1,140 @@
+// قرآن، إذاعات، شعراوى، أصوات حيوانات، تسجيلاتك — من نفس ملفات الكارت
+#pragma once
+#include <cstdlib>
+#include <string>
+#include <vector>
+#include <esp_random.h>
+#include "panel_player.h"
+#include "panel_reminders.h"
+
+namespace panel {
+
+inline std::string Norm(std::string s) {
+    const char* rep[][2] = {{"أ", "ا"}, {"إ", "ا"}, {"آ", "ا"}, {"ة", "ه"}, {"ى", "ي"}};
+    for (auto& r : rep)
+        for (size_t p; (p = s.find(r[0])) != std::string::npos;) s.replace(p, strlen(r[0]), r[1]);
+    return s;
+}
+
+inline std::string Between(const std::string& s, size_t from, const std::string& a, char end) {
+    size_t p = s.find(a, from);
+    if (p == std::string::npos) return "";
+    p += a.size();
+    size_t e = s.find(end, p);
+    return e == std::string::npos ? "" : s.substr(p, e - p);
+}
+
+// من /www/quran_catalog.js
+inline std::string PlayQuran(const std::string& reciter, int surah) {
+    std::string cat = ReadText("/www/quran_catalog.js", 200000);
+    if (cat.empty()) return "مش لاقى فهرس القراء على الكارت";
+    std::string want = Norm(reciter), others;
+    int found = 0;
+    for (size_t p = 0; (p = cat.find("\",\"letter\":", p)) != std::string::npos; p++) {
+        size_t a = cat.rfind("\"name\":\"", p);
+        if (a == std::string::npos) continue;
+        std::string name = cat.substr(a + 8, p - a - 8);
+        if (Norm(name).find(want) == std::string::npos) continue;
+        size_t next = cat.find("\",\"letter\":", p + 1);
+        for (size_t m = p; (m = cat.find("\"server\":\"", m)) != std::string::npos && m < next; m++) {
+            std::string list = "," + Between(cat, m, "\"surah_list\":\"", '"') + ",";
+            if (list.find("," + std::to_string(surah) + ",") == std::string::npos) continue;
+            std::string server = Between(cat, m, "\"server\":\"", '"');
+            for (size_t q; (q = server.find("\\/")) != std::string::npos;) server.erase(q, 1);
+            char num[8];
+            snprintf(num, sizeof(num), "%03d", surah);
+            Play(server + num + ".mp3");
+            return "هيبدأ بصوت " + name;
+        }
+        if (++found > 5) break;
+        others += name + "، ";
+    }
+    return "مش لاقى القارئ أو السورة دى. " + others;
+}
+
+inline std::string PlayRadio(const std::string& country) {
+    std::string c = Norm(country);
+    auto has = [&](const char* k) { return c.find(k) != std::string::npos; };
+    if (has("جزائر")) Play("http://webradio1.tda.dz:8001/Coran_64K.mp3");
+    else if (has("سعود") || has("مكه") || has("رياض")) Play("https://stream.radiojar.com/0tpy1h0kxtzuv");
+    else Play("https://stream.radiojar.com/8s5u5tpdtwzuv");      // القاهرة
+    return "الإذاعة هتبدأ";
+}
+
+inline int sh_line = -1;    // آخر حلقة شعراوى
+
+inline std::vector<std::string> Lines(const std::string& p, size_t max) {
+    std::string all = ReadText(p, max);
+    std::vector<std::string> v;
+    for (size_t a = 0, b; a < all.size(); a = b + 1) {
+        b = all.find('\n', a);
+        if (b == std::string::npos) b = all.size();
+        std::string l = all.substr(a, b - a);
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        v.push_back(l);
+    }
+    return v;
+}
+
+inline bool PlayShaarawyLine(const std::string& l) {
+    size_t u = l.find("http");
+    if (u == std::string::npos) return false;
+    Play(l.substr(u));
+    return true;
+}
+
+// /shaarawy.tsv : سورة، من آية، إلى آية، رابط
+inline std::string Shaarawy(int surah, int ayah, int part) {
+    auto v = Lines("/shaarawy.tsv", 600000);
+    std::vector<int> hit;
+    for (size_t i = 0; i < v.size(); i++) {
+        int s = 0, a = 0, b = 0;
+        if (sscanf(v[i].c_str(), "%d\t%d\t%d", &s, &a, &b) != 3 || s != surah) continue;
+        if (!ayah || (a <= ayah && ayah <= b)) hit.push_back(i);
+    }
+    if (hit.empty()) return "مش لاقى حلقة للسورة أو الآية دى";
+    if (part > (int)hit.size()) part = hit.size();
+    sh_line = hit[part - 1];
+    PlayShaarawyLine(v[sh_line]);
+    return "هتبدأ الحلقة " + std::to_string(part) + " من " + std::to_string(hit.size());
+}
+
+inline std::string ShaarawyNext() {
+    auto v = Lines("/shaarawy.tsv", 600000);
+    if (sh_line < 0 || sh_line + 1 >= (int)v.size() || !PlayShaarawyLine(v[sh_line + 1])) return "مفيش حلقة تالية";
+    sh_line++;
+    return "الحلقة التالية";
+}
+
+// /animals/animals.txt : كلمات|كلمات <TAB> ملف,ملف  (مع فلتر credits.csv زى القديم)
+inline std::string PlayAnimal(const std::string& animal) {
+    std::string want = Norm(animal), credits = ReadText("/animals/credits.csv", 300000);
+    if (credits.empty()) return "ملف مصادر الأصوات مش موجود على الكارت";
+    const char* bad[] = {"human", "voice", "imitat", "mimic", "actor", "spoken", "speech",
+                         "person", "people", "تقليد", "بشر", "انسان", "شخص"};
+    for (const auto& l : Lines("/animals/animals.txt", 100000)) {
+        size_t tab = l.find('\t');
+        if (tab == std::string::npos || Norm(l.substr(0, tab)).find(want) == std::string::npos) continue;
+        std::vector<std::string> ok;
+        std::string files = l.substr(tab + 1) + ",";
+        for (size_t a = 0, b; (b = files.find(',', a)) != std::string::npos; a = b + 1) {
+            std::string f = files.substr(a, b - a);
+            size_t c = credits.find(f);
+            if (f.empty() || f.find("..") != std::string::npos || c == std::string::npos) continue;
+            size_t s = credits.rfind('\n', c), e = credits.find('\n', c);
+            s = s == std::string::npos ? 0 : s + 1;
+            std::string row = credits.substr(s, e - s);
+            for (auto& ch : row) ch = tolower((unsigned char)ch);
+            bool safe = true;
+            for (auto k : bad) if (row.find(k) != std::string::npos) safe = false;
+            if (safe) ok.push_back(f);
+        }
+        if (!ok.empty()) {
+            Play("/animals/" + ok[esp_random() % ok.size()]);
+            return "هتسمع الصوت دلوقتى";
+        }
+    }
+    return "مفيش تسجيل للحيوان ده على الكارت";
+}
+
+}  // namespace panel
