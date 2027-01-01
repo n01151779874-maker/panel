@@ -1,0 +1,4 @@
+name = "esp32-animal-sounds"
+main = "worker.js"
+compatibility_date = "2026-11-04"
+workers_dev = true
